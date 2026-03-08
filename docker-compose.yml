@@ -1,0 +1,76 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: wiki-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+
+  nifi:
+    build:
+      context: ./nifi
+      args:
+        NIFI_VERSION: ${NIFI_VERSION:-2.8.0}
+        POSTGRES_JDBC_VERSION: ${POSTGRES_JDBC_VERSION:-42.7.10}
+    container_name: wiki-nifi
+    environment:
+      NIFI_WEB_HTTPS_HOST: 0.0.0.0
+      NIFI_WEB_HTTPS_PORT: 8443
+      SINGLE_USER_CREDENTIALS_USERNAME: ${NIFI_ADMIN_USERNAME}
+      SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_ADMIN_PASSWORD}
+    ports:
+      - "8443:8443"
+      - "${NIFI_LISTEN_PORT:-9080}:${NIFI_LISTEN_PORT:-9080}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  nifi-bootstrap:
+    build:
+      context: ./nifi/bootstrap
+    container_name: wiki-nifi-bootstrap
+    network_mode: "service:nifi"
+    env_file:
+      - .env
+    depends_on:
+      nifi:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  app:
+    build:
+      context: ./app
+    container_name: wiki-recent-change-worker
+    env_file:
+      - .env
+    depends_on:
+      nifi-bootstrap:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  adminer:
+    image: adminer:5.4.1
+    container_name: wiki-adminer
+    profiles: ["tools"]
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pg_data:
